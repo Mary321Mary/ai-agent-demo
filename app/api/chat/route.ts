@@ -16,6 +16,8 @@ import {
   NrqlMetricRow,
   runNewRelicNrql,
 } from "../../utils/newRelic";
+import { checkRateLimit, getClientKey } from "../../lib/rate-limit";
+import { getCachedNewRelicQuery } from "../../lib/nr-cache";
 
 export const maxDuration = 30;
 
@@ -47,7 +49,9 @@ function buildStreamResult(
     tools: {
       getNewRelicMetrics: tool({
         description:
-          "Fetch real browser metrics from New Relic EU via NerdGraph NRQL",
+          "Fetch real browser metrics from New Relic EU via NerdGraph NRQL. " +
+          "The result includes `fromCache` (boolean) and `cachedAt` (ISO timestamp). " +
+          "Always mention in your response whether the figures came from cache (and at what time `cachedAt` they were cached) or were fetched live.",
         inputSchema: z.object({
           sinceMinutes: z.number().int().min(5).max(1440).default(60),
         }),
@@ -58,11 +62,24 @@ function buildStreamResult(
             1440,
             Math.max(5, Math.trunc(rawMinutes)),
           );
-          const rows = await runNewRelicNrql(
+          const nrql =
             `SELECT average(duration) as avgDurationSec, count(*) as pageViews ` +
-              `FROM PageView WHERE appName = 'ai-agent-demo' SINCE ${safeMinutes} minutes ago`,
-          );
+            `FROM PageView WHERE appName = 'ai-agent-demo' SINCE ${safeMinutes} minutes ago`;
 
+          const cachedResult = await getCachedNewRelicQuery({
+            metric: "ai-agent-demo:pageview-metrics",
+            queryParams: {
+              appName: "ai-agent-demo",
+              sinceMinutes: safeMinutes,
+              nrql,
+            },
+            ttlSec: 60,
+            fetcher: () => runNewRelicNrql(nrql),
+          });
+
+          const rows = Array.isArray(cachedResult.data)
+            ? cachedResult.data
+            : [];
           const row = (rows[0] ?? {}) as NrqlMetricRow;
           const pageViews = Number(row.pageViews ?? 0);
           const avgDurationMs = Math.round(
@@ -74,7 +91,9 @@ function buildStreamResult(
             windowMinutes: safeMinutes,
             pageViews,
             avgDurationMs,
-            fetchedAt: new Date().toLocaleTimeString(),
+            fromCache: cachedResult.fromCache,
+            cachedAt: cachedResult.cachedAt,
+            fetchedAt: new Date(cachedResult.cachedAt).toLocaleTimeString(),
           };
         },
       }),
@@ -161,6 +180,32 @@ function buildStreamResult(
 }
 
 export async function POST(req: Request) {
+  const clientKey = getClientKey(req);
+  const rl = await checkRateLimit({
+    scope: "chat",
+    key: clientKey,
+    limit: 10,
+    windowSec: 60,
+  });
+
+  if (!rl.allowed) {
+    return new Response(
+      JSON.stringify({
+        error: "Too many requests. Please slow down.",
+        retryAfterSec: rl.resetAfterSec,
+      }),
+      {
+        status: 429,
+        headers: {
+          "Content-Type": "application/json",
+          "Retry-After": String(rl.resetAfterSec),
+          "X-RateLimit-Limit": String(rl.limit),
+          "X-RateLimit-Remaining": String(rl.remaining),
+        },
+      },
+    );
+  }
+
   const { messages }: { messages: UIMessage[] } = await req.json();
   const modelMessages = await convertToModelMessages(messages);
 
