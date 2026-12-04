@@ -9,6 +9,18 @@ export interface NewRelicMetricsOutput {
   pageViews: number;
   avgDurationMs: number;
   fetchedAt: string;
+  fromCache?: boolean;
+  cachedAt?: string;
+}
+
+export function formatTimeLabel(cachedAt?: string, fallback?: string): string {
+  if (cachedAt) {
+    const parsed = new Date(cachedAt);
+    if (!Number.isNaN(parsed.getTime())) {
+      return parsed.toLocaleTimeString();
+    }
+  }
+  return fallback ?? "";
 }
 
 export function NewRelicMetricsCard({
@@ -24,6 +36,8 @@ export function NewRelicMetricsCard({
   }
 
   const metrics = output as NewRelicMetricsOutput;
+  const isCached = Boolean(metrics.fromCache);
+  const timeLabel = formatTimeLabel(metrics.cachedAt, metrics.fetchedAt);
 
   return (
     <motion.div
@@ -40,8 +54,14 @@ export function NewRelicMetricsCard({
         <span className="font-mono font-semibold text-gray-700">
           New Relic ({metrics.region}) · {metrics.windowMinutes}m
         </span>
-        <span className="rounded-full bg-emerald-100 px-2 py-0.5 font-medium text-emerald-700">
-          live
+        <span
+          className={
+            isCached
+              ? "rounded-full bg-amber-100 px-2 py-0.5 font-medium text-amber-700"
+              : "rounded-full bg-emerald-100 px-2 py-0.5 font-medium text-emerald-700"
+          }
+        >
+          {isCached ? "cache" : "live"}
         </span>
       </div>
 
@@ -59,7 +79,7 @@ export function NewRelicMetricsCard({
       </div>
 
       <div className="mt-2 text-right text-[11px] text-gray-400">
-        Updated at {metrics.fetchedAt}
+        {isCached ? `Cached at ${timeLabel}` : `Updated at ${timeLabel}`}
       </div>
     </motion.div>
   );

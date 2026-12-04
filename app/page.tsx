@@ -8,15 +8,27 @@ import { NewRelicMetricsCard } from "./components/NewRelicMetricsCard";
 import { QUICK_PROMPTS } from "./utils/constants";
 import { MarkdownMessage } from "./components/MarkdownMessage";
 
+function getRetrySecondsFromError(err: Error | undefined): number {
+  if (!err?.message) return 0;
+  const match = err.message.match(/"retryAfterSec"\s*:\s*(\d+)/);
+  if (match) return Math.max(0, Number(match[1]));
+  if (err.message.includes("429")) return 60;
+  return 0;
+}
+
 export default function ChatPage() {
   const [input, setInput] = useState("");
+  const [retryAfterSec, setRetryAfterSec] = useState(0);
   const { messages, sendMessage, status, stop, error } = useChat();
 
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
   const isNearBottomRef = useRef(true);
+  const blockedUntilRef = useRef<number>(0);
+  const lastErrorRef = useRef<Error | undefined>(undefined);
 
   const isLoading = status === "submitted" || status === "streaming";
+  const isRateLimited = retryAfterSec > 0;
 
   const scrollToBottom = (behavior: ScrollBehavior = "auto") => {
     const container = scrollContainerRef.current;
@@ -49,9 +61,38 @@ export default function ChatPage() {
     return () => observer.disconnect();
   }, [isLoading]);
 
+  useEffect(() => {
+    if (!error || error === lastErrorRef.current) return;
+    lastErrorRef.current = error;
+
+    const sec = getRetrySecondsFromError(error);
+    if (sec <= 0) return;
+
+    const timeoutId = window.setTimeout(() => {
+      blockedUntilRef.current = Date.now() + sec * 1000;
+      setRetryAfterSec(sec);
+    }, 0);
+
+    return () => window.clearTimeout(timeoutId);
+  }, [error]);
+
+  useEffect(() => {
+    if (retryAfterSec <= 0) return;
+
+    const intervalId = window.setInterval(() => {
+      const remaining = Math.max(
+        0,
+        Math.ceil((blockedUntilRef.current - Date.now()) / 1000),
+      );
+      setRetryAfterSec(remaining);
+    }, 1000);
+
+    return () => window.clearInterval(intervalId);
+  }, [retryAfterSec]);
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!input.trim() || isLoading) return;
+    if (!input.trim() || isLoading || isRateLimited) return;
     isNearBottomRef.current = true;
     sendMessage({ text: input });
     setInput("");
@@ -83,9 +124,9 @@ export default function ChatPage() {
             <button
               key={item.label}
               type="button"
-              disabled={isLoading}
+              disabled={isLoading || isRateLimited}
               onClick={() => {
-                if (isLoading) return;
+                if (isLoading || isRateLimited) return;
                 isNearBottomRef.current = true;
                 sendMessage({ text: item.prompt });
                 requestAnimationFrame(() => scrollToBottom("smooth"));
@@ -222,14 +263,22 @@ export default function ChatPage() {
       {error && (
         <div
           role="alert"
-          className="mt-3 flex items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-700"
+          className={`mt-3 flex items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-xs ${
+            isRateLimited
+              ? "border-amber-200 bg-amber-50 text-amber-800"
+              : "border-red-200 bg-red-50 text-red-700"
+          }`}
         >
           <span className="min-w-0 flex-1 break-words">
-            {error.message || "Failed to get response from AI assistant."}
+            {isRateLimited
+              ? `Too many requests. Please wait ${retryAfterSec}s before sending another message.`
+              : error.message || "Failed to get response from AI assistant."}
           </span>
           <button
             type="button"
+            disabled={isRateLimited || isLoading}
             onClick={() => {
+              if (isRateLimited || isLoading) return;
               const lastUserMessage = [...messages]
                 .reverse()
                 .find((m) => m.role === "user");
@@ -237,12 +286,13 @@ export default function ChatPage() {
                 (p) => p.type === "text",
               );
               if (textPart && "text" in textPart && textPart.text.trim()) {
+                isNearBottomRef.current = true;
                 sendMessage({ text: textPart.text });
               }
             }}
-            className="shrink-0 rounded-lg border border-red-300 bg-white px-2.5 py-1 font-medium text-red-700 hover:bg-red-100"
+            className="shrink-0 rounded-lg border border-red-300 bg-white px-2.5 py-1 font-medium text-red-700 hover:bg-red-100 disabled:cursor-not-allowed disabled:opacity-40"
           >
-            Retry
+            {isRateLimited ? `${retryAfterSec}s` : "Retry"}
           </button>
         </div>
       )}
@@ -250,8 +300,13 @@ export default function ChatPage() {
         <input
           value={input}
           onChange={(e) => setInput(e.target.value)}
-          placeholder="Ask about service metrics..."
-          className="flex-1 rounded-xl border border-gray-300 px-4 py-2.5 text-sm focus:border-blue-500 focus:outline-none"
+          disabled={isRateLimited}
+          placeholder={
+            isRateLimited
+              ? `Rate limited — wait ${retryAfterSec}s...`
+              : "Ask about service metrics..."
+          }
+          className="flex-1 rounded-xl border border-gray-300 px-4 py-2.5 text-sm focus:border-blue-500 focus:outline-none disabled:bg-gray-100 disabled:text-gray-400"
         />
         {isLoading ? (
           <button
@@ -264,10 +319,10 @@ export default function ChatPage() {
         ) : (
           <button
             type="submit"
-            disabled={!input.trim()}
-            className="rounded-xl bg-blue-600 px-5 py-2.5 text-sm font-medium text-white disabled:opacity-40"
+            disabled={!input.trim() || isRateLimited}
+            className="rounded-xl bg-blue-600 px-5 py-2.5 text-sm font-medium text-white disabled:cursor-not-allowed disabled:opacity-40"
           >
-            Send
+            {isRateLimited ? `${retryAfterSec}s` : "Send"}
           </button>
         )}
       </form>
