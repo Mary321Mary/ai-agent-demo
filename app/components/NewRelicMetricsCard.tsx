@@ -13,7 +13,7 @@ export interface NewRelicMetricsOutput {
   cachedAt?: string;
 }
 
-function formatTimeLabel(cachedAt?: string, fallback?: string): string {
+export function formatTimeLabel(cachedAt?: string, fallback?: string): string {
   if (cachedAt) {
     const parsed = new Date(cachedAt);
     if (!Number.isNaN(parsed.getTime())) {

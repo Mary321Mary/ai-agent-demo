@@ -2,6 +2,7 @@
 
 import { motion } from "motion/react";
 import { NewRelicMetricsCardProps } from "../utils/newRelic";
+import { formatTimeLabel } from "./NewRelicMetricsCard";
 
 export interface SlowestPageMetric {
   pageUrl: string;
@@ -15,6 +16,8 @@ export interface NewRelicErrorsOutput {
   errorCount: number;
   slowestPages: SlowestPageMetric[];
   fetchedAt: string;
+  fromCache?: boolean;
+  cachedAt?: string;
 }
 
 export function NewRelicErrorsCard({
@@ -31,6 +34,8 @@ export function NewRelicErrorsCard({
 
   const data = output as NewRelicErrorsOutput;
   const topP95Ms = data.slowestPages[0]?.p95DurationMs ?? 0;
+  const isCached = Boolean(data.fromCache);
+  const timeLabel = formatTimeLabel(data.cachedAt, data.fetchedAt);
 
   return (
     <motion.div
@@ -47,8 +52,14 @@ export function NewRelicErrorsCard({
         <span className="font-mono font-semibold text-gray-700">
           New Relic ({data.region}) · {data.windowMinutes}m · Errors &amp; p95
         </span>
-        <span className="rounded-full bg-emerald-100 px-2 py-0.5 font-medium text-emerald-700">
-          live
+        <span
+          className={
+            isCached
+              ? "rounded-full bg-amber-100 px-2 py-0.5 font-medium text-amber-700"
+              : "rounded-full bg-emerald-100 px-2 py-0.5 font-medium text-emerald-700"
+          }
+        >
+          {isCached ? "cache" : "live"}
         </span>
       </div>
 
@@ -97,7 +108,7 @@ export function NewRelicErrorsCard({
       )}
 
       <div className="mt-2 text-right text-[11px] text-gray-400">
-        Updated at {data.fetchedAt}
+        {isCached ? `Cached at ${timeLabel}` : `Updated at ${timeLabel}`}
       </div>
     </motion.div>
   );

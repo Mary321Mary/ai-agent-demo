@@ -51,7 +51,8 @@ function buildStreamResult(
         description:
           "Fetch real browser metrics from New Relic EU via NerdGraph NRQL. " +
           "The result includes `fromCache` (boolean) and `cachedAt` (ISO timestamp). " +
-          "Always mention in your response whether the figures came from cache (and at what time `cachedAt` they were cached) or were fetched live.",
+          "Always mention in your response whether the figures came from cache " +
+          "(and at what time `cachedAt` they were cached) or were fetched live.",
         inputSchema: z.object({
           sinceMinutes: z.number().int().min(5).max(1440).default(60),
         }),
@@ -100,41 +101,68 @@ function buildStreamResult(
       getNewRelicErrorsAndSlowPages: tool({
         description:
           "Fetch browser JavaScript error counts and slowest pages (p95 duration) " +
-          "from New Relic EU when the user asks about errors, failures, slow pages, or p95 latency.",
+          "from New Relic EU when the user asks about errors, failures, slow pages, or p95 latency. " +
+          "The result includes `fromCache` (boolean) and `cachedAt` (ISO timestamp). " +
+          "Always mention in your response whether the figures came from cache " +
+          "(and at what time `cachedAt` they were cached) or were fetched live.",
         inputSchema: z.object({
           sinceMinutes: z.number().int().min(5).max(1440).default(60),
         }),
         execute: async ({ sinceMinutes }) => {
+          const rawMinutes =
+            typeof sinceMinutes === "number" ? sinceMinutes : 60;
           const safeMinutes = Math.min(
             1440,
-            Math.max(5, Math.trunc(sinceMinutes)),
+            Math.max(5, Math.trunc(rawMinutes)),
           );
 
-          const [errorRows, slowPageRows] = await Promise.all([
-            runNewRelicNrql(
-              `SELECT count(*) as errorCount FROM JavaScriptError ` +
-                `WHERE appName = 'ai-agent-demo' SINCE ${safeMinutes} minutes ago`,
-            ).catch(() => []),
-            runNewRelicNrql(
-              `SELECT percentile(duration, 95) as p95Sec, count(*) as hits ` +
-                `FROM PageView WHERE appName = 'ai-agent-demo' FACET pageUrl ` +
-                `SINCE ${safeMinutes} minutes ago LIMIT 5`,
-            ).catch(() => []),
-          ]);
+          const errorsNrql =
+            `SELECT count(*) as errorCount FROM JavaScriptError ` +
+            `WHERE appName = 'ai-agent-demo' SINCE ${safeMinutes} minutes ago`;
+          const slowPagesNrql =
+            `SELECT percentile(duration, 95) as p95Sec, count(*) as hits ` +
+            `FROM PageView WHERE appName = 'ai-agent-demo' FACET pageUrl ` +
+            `SINCE ${safeMinutes} minutes ago LIMIT 5`;
 
-          const errorCount = Number(errorRows[0]?.errorCount ?? 0);
-          const slowestPages = slowPageRows.map((row) => ({
-            pageUrl: String(row.facet ?? row.pageUrl ?? "unknown"),
-            p95DurationMs: Math.round(Number(row.p95Sec ?? 0) * 1000),
-            hits: Number(row.hits ?? 0),
-          }));
+          const cachedResult = await getCachedNewRelicQuery({
+            metric: "ai-agent-demo:errors-and-slow-pages",
+            queryParams: {
+              appName: "ai-agent-demo",
+              sinceMinutes: safeMinutes,
+              errorsNrql,
+              slowPagesNrql,
+            },
+            ttlSec: 60,
+            fetcher: async () => {
+              const [errorRows, slowPageRows] = await Promise.all([
+                runNewRelicNrql(errorsNrql),
+                runNewRelicNrql(slowPagesNrql),
+              ]);
+
+              const safeErrorRows = Array.isArray(errorRows) ? errorRows : [];
+              const safeSlowPageRows = Array.isArray(slowPageRows)
+                ? slowPageRows
+                : [];
+
+              const errorCount = Number(safeErrorRows[0]?.errorCount ?? 0);
+              const slowestPages = safeSlowPageRows.map((row) => ({
+                pageUrl: String(row.facet ?? row.pageUrl ?? "unknown"),
+                p95DurationMs: Math.round(Number(row.p95Sec ?? 0) * 1000),
+                hits: Number(row.hits ?? 0),
+              }));
+
+              return { errorCount, slowestPages };
+            },
+          });
 
           return {
             region: "EU",
             windowMinutes: safeMinutes,
-            errorCount,
-            slowestPages,
-            fetchedAt: new Date().toLocaleTimeString(),
+            errorCount: cachedResult.data.errorCount,
+            slowestPages: cachedResult.data.slowestPages,
+            fromCache: cachedResult.fromCache,
+            cachedAt: cachedResult.cachedAt,
+            fetchedAt: new Date(cachedResult.cachedAt).toLocaleTimeString(),
           };
         },
       }),

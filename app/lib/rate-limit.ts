@@ -10,7 +10,6 @@ export type RateLimitResult = {
 export function getClientKey(req: Request, userId?: string): string {
   if (userId) return `user:${userId}`;
 
-  // Берём первый IP из x-forwarded-for (на реальном проде — с учётом доверенного прокси/CDN)
   const forwarded = req.headers.get("x-forwarded-for");
   const ip =
     forwarded?.split(",")[0]?.trim() ||
