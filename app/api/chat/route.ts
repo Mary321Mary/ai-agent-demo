@@ -161,6 +161,7 @@ function buildStreamResult(
 }
 
 export async function POST(req: Request) {
+  const startedAt = Date.now();
   const { messages }: { messages: UIMessage[] } = await req.json();
   const modelMessages = await convertToModelMessages(messages);
 
@@ -171,11 +172,13 @@ export async function POST(req: Request) {
     execute: async ({ writer }) => {
       let shouldFallback = false;
       let hasContent = false;
+      let primaryError: unknown = null;
 
       const primary = buildStreamResult(primaryModel, modelMessages, {
         maxRetries: 0,
-        timeoutMs: 20000,
+        timeoutMs: 12000,
         onError: ({ error }) => {
+          primaryError = error;
           if (isQuotaOrRateLimitError(error)) {
             shouldFallback = true;
           }
@@ -193,6 +196,7 @@ export async function POST(req: Request) {
           }
 
           if (chunk.type === "error") {
+            primaryError = chunk.error;
             if (isQuotaOrRateLimitError(chunk.error)) {
               shouldFallback = true;
               break;
@@ -201,21 +205,47 @@ export async function POST(req: Request) {
           }
         }
       } catch (err) {
+        primaryError = err;
         if (isQuotaOrRateLimitError(err)) {
           shouldFallback = true;
         } else {
+          console.error("[chat] primary failed", {
+            elapsedMs: Date.now() - startedAt,
+            err,
+          });
           throw err;
         }
       }
 
       if (shouldFallback && !hasContent) {
-        console.warn("Switching to fallback model: qwen/qwen3.8-27b");
-        const fallback = buildStreamResult(fallbackModel, modelMessages, {
-          maxRetries: 1,
-          timeoutMs: 20000,
+        const remainingMs = Math.max(5000, 28000 - (Date.now() - startedAt));
+        console.warn("[chat] switching to fallback", {
+          elapsedMs: Date.now() - startedAt,
+          remainingMs,
+          primaryError,
         });
-        writer.merge(fallback.toUIMessageStream());
-        await fallback.consumeStream();
+
+        const fallback = buildStreamResult(fallbackModel, modelMessages, {
+          maxRetries: 0,
+          timeoutMs: remainingMs,
+          onError: ({ error }) => {
+            console.error("[chat] fallback error", {
+              elapsedMs: Date.now() - startedAt,
+              error,
+            });
+          },
+        });
+
+        try {
+          writer.merge(fallback.toUIMessageStream());
+          await fallback.consumeStream();
+        } catch (err) {
+          console.error("[chat] fallback stream threw", {
+            elapsedMs: Date.now() - startedAt,
+            err,
+          });
+          throw err;
+        }
         return;
       }
 
