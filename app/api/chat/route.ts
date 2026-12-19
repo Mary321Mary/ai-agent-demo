@@ -174,7 +174,7 @@ export async function POST(req: Request) {
 
       const primary = buildStreamResult(primaryModel, modelMessages, {
         maxRetries: 0,
-        timeoutMs: 8000,
+        timeoutMs: 20000,
         onError: ({ error }) => {
           if (isQuotaOrRateLimitError(error)) {
             shouldFallback = true;
