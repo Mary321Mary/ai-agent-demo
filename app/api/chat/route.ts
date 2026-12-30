@@ -15,7 +15,8 @@ import {
   isQuotaOrRateLimitError,
   NrqlMetricRow,
   runNewRelicNrql,
-} from "../../utils/newRelic";
+} from "@/app/utils/newRelic";
+import { computeFallbackBudgetMs } from "@/app/lib/chat-budget";
 
 export const maxDuration = 30;
 
@@ -218,7 +219,11 @@ export async function POST(req: Request) {
       }
 
       if (shouldFallback && !hasContent) {
-        const remainingMs = Math.max(5000, 28000 - (Date.now() - startedAt));
+        const remainingMs = computeFallbackBudgetMs(
+          startedAt,
+          Date.now(),
+          maxDuration,
+        );
         console.warn("[chat] switching to fallback", {
           elapsedMs: Date.now() - startedAt,
           remainingMs,
